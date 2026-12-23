@@ -4,7 +4,7 @@
  * 2.0; you may not use this file except in compliance with the Elastic License
  * 2.0.
  */
-import { isEmpty, omit, pick } from 'lodash';
+import { cloneDeep, isEmpty, omit, pick } from 'lodash';
 
 import type {
   AgentConditionExpression,
@@ -359,6 +359,141 @@ export function simplifiedPackagePolicytoNewPackagePolicy(
   syncDataStreamTypeFromVar(packagePolicy);
 
   return packagePolicy;
+}
+
+const getExactInputIdentity = (input: NewPackagePolicyInput): string =>
+  JSON.stringify([input.policy_template || '', input.type, getInputEffectiveName(input)]);
+
+const getFallbackInputIdentity = (input: NewPackagePolicyInput): string =>
+  JSON.stringify([input.type, getInputEffectiveName(input)]);
+
+const preserveStreamConfig = (
+  newStreams: NewPackagePolicyInputStream[],
+  existingStreams?: ReadonlyArray<NewPackagePolicyInputStream>
+): NewPackagePolicyInputStream[] => {
+  if (!newStreams.length || !existingStreams?.length) {
+    return newStreams;
+  }
+
+  const existingCounts = new Map<string, number>();
+  const existingByDataset = new Map<string, NewPackagePolicyInputStream>();
+  for (const stream of existingStreams) {
+    const dataset = stream.data_stream?.dataset;
+    if (!dataset) {
+      continue;
+    }
+    existingCounts.set(dataset, (existingCounts.get(dataset) ?? 0) + 1);
+    existingByDataset.set(dataset, stream);
+  }
+
+  const newCounts = new Map<string, number>();
+  for (const stream of newStreams) {
+    const dataset = stream.data_stream?.dataset;
+    if (!dataset) {
+      continue;
+    }
+    newCounts.set(dataset, (newCounts.get(dataset) ?? 0) + 1);
+  }
+
+  let changed = false;
+  const updatedStreams = newStreams.map((newStream) => {
+    const dataset = newStream.data_stream?.dataset;
+    if (
+      !dataset ||
+      newStream.config !== undefined ||
+      newCounts.get(dataset) !== 1 ||
+      existingCounts.get(dataset) !== 1
+    ) {
+      return newStream;
+    }
+
+    const matchedStream = existingByDataset.get(dataset);
+    if (matchedStream?.config == null) {
+      return newStream;
+    }
+
+    changed = true;
+    return {
+      ...newStream,
+      config: cloneDeep(matchedStream.config),
+    };
+  });
+
+  return changed ? updatedStreams : newStreams;
+};
+
+/**
+ * Carries over input- and stream-level `config` from existing policy inputs onto rebuilt simplified inputs when identities match unambiguously.
+ */
+export function preserveInputConfig(
+  newInputs: NewPackagePolicyInput[],
+  existingInputs: ReadonlyArray<NewPackagePolicyInput>
+): NewPackagePolicyInput[] {
+  if (!newInputs.length || !existingInputs.length) {
+    return newInputs;
+  }
+
+  const existingExactCounts = new Map<string, number>();
+  const existingExactByKey = new Map<string, NewPackagePolicyInput>();
+  const existingLegacyCounts = new Map<string, number>();
+  const existingLegacyByKey = new Map<string, NewPackagePolicyInput>();
+
+  for (const input of existingInputs) {
+    const exactKey = getExactInputIdentity(input);
+    existingExactCounts.set(exactKey, (existingExactCounts.get(exactKey) ?? 0) + 1);
+    existingExactByKey.set(exactKey, input);
+
+    if (!input.policy_template) {
+      const fallbackKey = getFallbackInputIdentity(input);
+      existingLegacyCounts.set(fallbackKey, (existingLegacyCounts.get(fallbackKey) ?? 0) + 1);
+      existingLegacyByKey.set(fallbackKey, input);
+    }
+  }
+
+  const newExactCounts = new Map<string, number>();
+  const newFallbackCounts = new Map<string, number>();
+  for (const input of newInputs) {
+    const exactKey = getExactInputIdentity(input);
+    newExactCounts.set(exactKey, (newExactCounts.get(exactKey) ?? 0) + 1);
+
+    const fallbackKey = getFallbackInputIdentity(input);
+    newFallbackCounts.set(fallbackKey, (newFallbackCounts.get(fallbackKey) ?? 0) + 1);
+  }
+
+  return newInputs.map((newInput) => {
+    const exactKey = getExactInputIdentity(newInput);
+    let matchedExisting: NewPackagePolicyInput | undefined;
+
+    if (newExactCounts.get(exactKey) === 1 && existingExactCounts.get(exactKey) === 1) {
+      matchedExisting = existingExactByKey.get(exactKey);
+    } else if (newInput.policy_template && (existingExactCounts.get(exactKey) ?? 0) === 0) {
+      // Fall back to legacy stored inputs without `policy_template` only when unambiguous on both sides.
+      const fallbackKey = getFallbackInputIdentity(newInput);
+      if (newFallbackCounts.get(fallbackKey) === 1 && existingLegacyCounts.get(fallbackKey) === 1) {
+        matchedExisting = existingLegacyByKey.get(fallbackKey);
+      }
+    }
+
+    if (!matchedExisting) {
+      return newInput;
+    }
+
+    const updatedStreams = preserveStreamConfig(newInput.streams, matchedExisting.streams);
+    const preservedConfig =
+      newInput.config === undefined && matchedExisting.config != null
+        ? cloneDeep(matchedExisting.config)
+        : undefined;
+
+    if (preservedConfig === undefined && updatedStreams === newInput.streams) {
+      return newInput;
+    }
+
+    return {
+      ...newInput,
+      ...(preservedConfig !== undefined ? { config: preservedConfig } : {}),
+      streams: updatedStreams,
+    };
+  });
 }
 
 type AgentlessPolicyInput = NewPackagePolicy & {

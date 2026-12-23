@@ -986,6 +986,113 @@ export default function (providerContext: FtrProviderContext) {
         // Associated agent policies that existed before agentless deployment update should NOT be deleted
         await supertest.get(`/api/fleet/agent_policies/${agentPolicyId}`).expect(200);
       });
+
+      it('should preserve input-level and stream-level config on simplified update', async function () {
+        const inputConfig = {
+          custom_input: {
+            value: {
+              packs: {
+                'default--pack-1': {
+                  queries: { q1: { query: 'SELECT 1;', interval: 60 } },
+                },
+              },
+            },
+          },
+        };
+        const streamConfig = {
+          custom_stream: {
+            value: { nested: { flag: true } },
+          },
+        };
+
+        const createRes = await supertest
+          .post(`/api/fleet/package_policies`)
+          .set('kbn-xsrf', 'xxxx')
+          .send({
+            name: `simplified-config-preserve-${Date.now()}`,
+            description: '',
+            namespace: 'default',
+            policy_id: agentPolicyId,
+            inputs: {
+              'with_required_variables-test_input': {
+                streams: {
+                  'with_required_variables.log': {
+                    vars: { test_var_required: 'initial' },
+                  },
+                },
+              },
+            },
+            package: {
+              name: 'with_required_variables',
+              version: '0.1.0',
+            },
+          })
+          .expect(200);
+
+        const createdId = createRes.body.item.id;
+        try {
+          const { item: fullPolicy } = await getPackagePolicyById(createdId);
+          fullPolicy.inputs[0].config = inputConfig;
+          fullPolicy.inputs[0].streams[0].config = streamConfig;
+
+          await supertest
+            .put(`/api/fleet/package_policies/${createdId}`)
+            .set('kbn-xsrf', 'xxxx')
+            .send({
+              name: fullPolicy.name,
+              description: fullPolicy.description,
+              namespace: fullPolicy.namespace,
+              policy_id: agentPolicyId,
+              enabled: fullPolicy.enabled,
+              inputs: fullPolicy.inputs,
+              package: fullPolicy.package,
+            })
+            .expect(200);
+
+          const updatedName = `simplified-config-preserve-updated-${Date.now()}`;
+          const {
+            body: { item: simplifiedItem },
+          } = await supertest
+            .put(`/api/fleet/package_policies/${createdId}?format=simplified`)
+            .set('kbn-xsrf', 'xxxx')
+            .send({
+              name: updatedName,
+              description: 'updated via simplified format',
+              namespace: 'default',
+              policy_id: agentPolicyId,
+              inputs: {
+                'with_required_variables-test_input': {
+                  streams: {
+                    'with_required_variables.log': {
+                      vars: { test_var_required: 'updated-value' },
+                    },
+                  },
+                },
+              },
+              package: {
+                name: 'with_required_variables',
+                version: '0.1.0',
+              },
+            })
+            .expect(200);
+
+          expect(simplifiedItem.name).to.eql(updatedName);
+          expect(Array.isArray(simplifiedItem.inputs)).to.be(false);
+
+          const { item: afterPolicy } = await getPackagePolicyById(createdId);
+          expect(afterPolicy.name).to.eql(updatedName);
+          expect(afterPolicy.description).to.eql('updated via simplified format');
+          expect(afterPolicy.inputs[0].config).to.eql(inputConfig);
+          expect(afterPolicy.inputs[0].streams[0].config).to.eql(streamConfig);
+          expect(afterPolicy.inputs[0].streams[0].vars.test_var_required.value).to.eql(
+            'updated-value'
+          );
+        } finally {
+          await supertest
+            .delete(`/api/fleet/package_policies/${createdId}`)
+            .set('kbn-xsrf', 'xxxx');
+        }
+      });
     });
 
     describe('Package name immutability', () => {

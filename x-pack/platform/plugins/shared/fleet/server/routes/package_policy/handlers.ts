@@ -65,6 +65,7 @@ import { PACKAGES_SAVED_OBJECT_TYPE, SO_SEARCH_LIMIT } from '../../constants';
 import type { SimplifiedPackagePolicy } from '../../../common/services/simplified_package_policy_helper';
 import {
   packagePolicyToSimplifiedPackagePolicy,
+  preserveInputConfig,
   simplifiedPackagePolicytoNewPackagePolicy,
 } from '../../../common/services/simplified_package_policy_helper';
 import { runWithCache } from '../../services/epm/packages/cache';
@@ -517,6 +518,9 @@ export const updatePackagePolicyHandler: FleetRequestHandler<
         pkgInfo,
         { experimental_data_stream_features: pkg.experimental_data_stream_features }
       );
+      if (packagePolicy.package?.name && packagePolicy.package.name === newData.package?.name) {
+        newData.inputs = preserveInputConfig(newData.inputs, packagePolicy.inputs);
+      }
     } else {
       // complete request
       const { overrides, ...restOfBody } = body as TypeOf<
