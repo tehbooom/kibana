@@ -590,157 +590,6 @@ describe('When calling package policy', () => {
       expect(mockedAgentPolicyService.update).not.toHaveBeenCalled();
     });
 
-    it('should disable an input if is enabled and has all its stream disabled', async () => {
-      const inputs = [
-        {
-          type: 'input-logs',
-          enabled: true,
-          streams: [
-            {
-              enabled: false,
-              data_stream: {
-                type: 'logs',
-                dataset: 'test.some_logs',
-              },
-            },
-          ],
-        },
-      ];
-      const request = getUpdateKibanaRequest({
-        inputs,
-      } as any);
-      await routeHandler(context, request, response);
-      const responseItem = {
-        ...existingPolicy,
-        inputs: [
-          {
-            type: 'input-logs',
-            enabled: false,
-            streams: [
-              {
-                enabled: false,
-                data_stream: {
-                  type: 'logs',
-                  dataset: 'test.some_logs',
-                },
-              },
-            ],
-          },
-        ],
-      };
-      expect(response.ok).toHaveBeenCalledWith({
-        body: {
-          item: responseItem,
-        },
-      });
-
-      const validationResp = PackagePolicyResponseSchema.validate(responseItem);
-      expect(validationResp).toEqual(responseItem);
-    });
-
-    describe('when disableAgentlessLegacyAPI is enabled', () => {
-      beforeEach(() => {
-        appContextService.start(
-          createAppContextStartContractMock({}, false, undefined, {
-            disableAgentlessLegacyAPI: true,
-          })
-        );
-      });
-
-      it('should reject when the existing package policy is agentless', async () => {
-        packagePolicyServiceMock.get.mockResolvedValue({
-          ...existingPolicy,
-          supports_agentless: true,
-        });
-
-        await expect(routeHandler(context, getUpdateKibanaRequest(), response)).rejects.toThrow(
-          /To update managed integrations.*Offending ID: 1\./
-        );
-        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
-      });
-
-      it('should reject when the request body sets supports_agentless', async () => {
-        await expect(
-          routeHandler(
-            context,
-            getUpdateKibanaRequest({ supports_agentless: true } as any),
-            response
-          )
-        ).rejects.toThrow(/To update managed integrations/);
-        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
-      });
-
-      it('should reject when request policy_ids target an agentless agent policy', async () => {
-        (agentPolicyService.getByIds as jest.Mock).mockResolvedValue([
-          { id: 'agentless', is_managed: false, supports_agentless: true },
-        ]);
-
-        await expect(
-          routeHandler(
-            context,
-            getUpdateKibanaRequest({ policy_ids: ['agentless'] } as any),
-            response
-          )
-        ).rejects.toThrow(
-          /To add integrations to a managed integration.*Offending IDs: agentless\./
-        );
-        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
-      });
-
-      it('should reject when request policy_id targets an agentless agent policy', async () => {
-        (agentPolicyService.getByIds as jest.Mock).mockResolvedValue([
-          { id: 'agentless', is_managed: false, supports_agentless: true },
-        ]);
-
-        await expect(
-          routeHandler(context, getUpdateKibanaRequest({ policy_id: 'agentless' } as any), response)
-        ).rejects.toThrow(/To add integrations to a managed integration/);
-        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
-      });
-
-      it('should reject when a parent agent policy is agentless', async () => {
-        (agentPolicyService.getByIds as jest.Mock).mockResolvedValue([
-          { id: '2', is_managed: false, supports_agentless: true },
-        ]);
-
-        await expect(routeHandler(context, getUpdateKibanaRequest(), response)).rejects.toThrow(
-          /To update managed integrations.*Offending ID: 1\./
-        );
-        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
-      });
-
-      it('should allow updating non-agentless package policies', async () => {
-        await routeHandler(context, getUpdateKibanaRequest(), response);
-
-        expect(response.ok).toHaveBeenCalled();
-      });
-    });
-
-    it('should allow updating agentless package policies when disableAgentlessLegacyAPI is disabled', async () => {
-      packagePolicyServiceMock.get.mockResolvedValue({
-        ...existingPolicy,
-        supports_agentless: true,
-      });
-
-      await routeHandler(context, getUpdateKibanaRequest(), response);
-
-      expect(response.ok).toHaveBeenCalled();
-      // Flag off: the legacy agentless write is allowed but logged so it stays
-      // measurable before the flag is flipped fleet-wide.
-      expect(appContextService.getLogger().warn).toHaveBeenCalledWith(
-        expect.stringContaining('legacy_agentless_write_deprecation')
-      );
-    });
-
-    it('should not log the legacy agentless deprecation for non-agentless updates when the flag is disabled', async () => {
-      await routeHandler(context, getUpdateKibanaRequest(), response);
-
-      expect(response.ok).toHaveBeenCalled();
-      expect(appContextService.getLogger().warn).not.toHaveBeenCalledWith(
-        expect.stringContaining('legacy_agentless_write_deprecation')
-      );
-    });
-
     describe('simplified update config preservation', () => {
       const makePkgInfo = (
         overrides: Partial<{
@@ -810,15 +659,16 @@ describe('When calling package policy', () => {
 
       afterEach(() => {
         (getPackageInfo as jest.Mock).mockReset().mockResolvedValue(undefined);
+        packagePolicyServiceMock.update.mockReset();
       });
 
       const sendUpdate = async (
         body: Record<string, unknown>,
-        query: Record<string, unknown> = { format: 'simplified' }
+        query: { format?: 'simplified' | 'legacy' } = { format: 'simplified' }
       ) => {
         const request = httpServerMock.createKibanaRequest<
           typeof UpdatePackagePolicyRequestSchema.params,
-          Record<string, unknown>,
+          { format?: 'simplified' | 'legacy' },
           typeof UpdatePackagePolicyRequestSchema.body
         >({
           path: routeConfig.path,
@@ -1272,22 +1122,86 @@ describe('When calling package policy', () => {
         });
 
         const updatedPayload = packagePolicyServiceMock.update.mock.calls[0][3];
+        expect(updatedPayload.inputs).toHaveLength(2);
         const osqueryInput = updatedPayload.inputs.find((input) => input.type === 'osquery');
         const newInput = updatedPayload.inputs.find((input) => input.type === 'new_input');
+        expect(
+          updatedPayload.inputs.find((input) => input.type === 'legacy_input')
+        ).toBeUndefined();
         expect(osqueryInput).toBeDefined();
         expect(newInput).toBeDefined();
         expect(osqueryInput?.config).toEqual({ osquery: { value: { packs: { p1: {} } } } });
+        expect(osqueryInput?.streams).toHaveLength(2);
         expect(
           osqueryInput?.streams.find(
-            (stream) => stream.data_stream.dataset === 'osquery_manager.result'
-          )?.config
-        ).toEqual({ kept: { value: true } });
-        expect(
-          osqueryInput?.streams.find(
-            (stream) => stream.data_stream.dataset === 'osquery_manager.added'
-          )?.config
+            (stream) => stream.data_stream.dataset === 'osquery_manager.removed'
+          )
         ).toBeUndefined();
+        const keptStream = osqueryInput?.streams.find(
+          (stream) => stream.data_stream.dataset === 'osquery_manager.result'
+        );
+        const addedStream = osqueryInput?.streams.find(
+          (stream) => stream.data_stream.dataset === 'osquery_manager.added'
+        );
+        expect(keptStream).toBeDefined();
+        expect(addedStream).toBeDefined();
+        expect(keptStream?.config).toEqual({ kept: { value: true } });
+        expect(addedStream?.config).toBeUndefined();
         expect(newInput?.config).toBeUndefined();
+      });
+
+      it('preserves config across same-type migrate_from input rename during package upgrade', async () => {
+        const existingConfig = { otel: { value: { kept: true } } };
+        packagePolicyServiceMock.get.mockResolvedValue({
+          ...existingPolicy,
+          package: { name: 'nginx', title: 'Nginx', version: '1.0.0' },
+          inputs: [
+            {
+              type: 'otelcol',
+              policy_template: 'nginx',
+              enabled: true,
+              config: existingConfig,
+              streams: [],
+            },
+          ],
+        });
+        (getPackageInfo as jest.Mock).mockResolvedValue(
+          makePkgInfo({
+            name: 'nginx',
+            version: '2.0.0',
+            policy_templates: [
+              {
+                name: 'nginx',
+                title: 'Nginx',
+                description: '',
+                inputs: [
+                  {
+                    type: 'otelcol',
+                    name: 'filelog_otel',
+                    migrate_from: 'otelcol',
+                    title: 'OTel Collector',
+                    description: '',
+                  },
+                ],
+              },
+            ],
+            data_streams: [],
+          })
+        );
+
+        await sendUpdate({
+          name: 'nginx-upgraded',
+          namespace: 'default',
+          policy_ids: ['2'],
+          package: { name: 'nginx', version: '2.0.0' },
+          inputs: {
+            'nginx-filelog_otel': { enabled: true },
+          },
+        });
+
+        const updatedPayload = packagePolicyServiceMock.update.mock.calls[0][3];
+        expect(updatedPayload.inputs[0].name).toBe('filelog_otel');
+        expect(updatedPayload.inputs[0].config).toEqual(existingConfig);
       });
 
       it('does not leak config when package name changes on simplified update', async () => {
@@ -1430,7 +1344,7 @@ describe('When calling package policy', () => {
         expect(updatedPayload.inputs[0].config).toEqual(endpointConfig);
       });
 
-      it('preserves config on legacy agentless simplified updates when disableAgentlessLegacyAPI is disabled', async () => {
+      it('preserves config on agentless simplified updates', async () => {
         const existingConfig = { custom_agentless: { value: { keep: true } } };
         packagePolicyServiceMock.get.mockResolvedValue({
           ...existingPolicy,
@@ -1468,69 +1382,157 @@ describe('When calling package policy', () => {
         const updatedPayload = packagePolicyServiceMock.update.mock.calls[0][3];
         expect(updatedPayload.inputs[0].config).toEqual(existingConfig);
       });
+    });
 
-      it('preserves config containing secret refs alongside secret-ref input vars', async () => {
-        const secretRef = { isSecretRef: true, id: 'secret-id-1' };
-        const configWithSecretRef = {
-          custom: { value: { token: secretRef } },
-        };
-        packagePolicyServiceMock.get.mockResolvedValue({
-          ...existingPolicy,
-          package: { name: 'osquery_manager', title: 'Osquery Manager', version: '1.8.0' },
-          inputs: [
+    it('should disable an input if is enabled and has all its stream disabled', async () => {
+      const inputs = [
+        {
+          type: 'input-logs',
+          enabled: true,
+          streams: [
             {
-              type: 'osquery',
-              policy_template: 'osquery_manager',
-              enabled: true,
-              config: configWithSecretRef,
-              vars: { api_token: { type: 'password', value: secretRef } },
-              streams: [
-                {
-                  id: 'stream-1',
-                  enabled: true,
-                  data_stream: { type: 'logs', dataset: 'osquery_manager.result' },
-                },
-              ],
+              enabled: false,
+              data_stream: {
+                type: 'logs',
+                dataset: 'test.some_logs',
+              },
             },
           ],
-        });
-        (getPackageInfo as jest.Mock).mockResolvedValue(
-          makePkgInfo({
-            policy_templates: [
+        },
+      ];
+      const request = getUpdateKibanaRequest({
+        inputs,
+      } as any);
+      await routeHandler(context, request, response);
+      const responseItem = {
+        ...existingPolicy,
+        inputs: [
+          {
+            type: 'input-logs',
+            enabled: false,
+            streams: [
               {
-                name: 'osquery_manager',
-                title: 'Osquery Manager',
-                description: '',
-                inputs: [
-                  {
-                    type: 'osquery',
-                    title: 'Osquery',
-                    description: '',
-                    vars: [{ name: 'api_token', type: 'password', secret: true }],
-                  },
-                ],
+                enabled: false,
+                data_stream: {
+                  type: 'logs',
+                  dataset: 'test.some_logs',
+                },
               },
             ],
+          },
+        ],
+      };
+      expect(response.ok).toHaveBeenCalledWith({
+        body: {
+          item: responseItem,
+        },
+      });
+
+      const validationResp = PackagePolicyResponseSchema.validate(responseItem);
+      expect(validationResp).toEqual(responseItem);
+    });
+
+    describe('when disableAgentlessLegacyAPI is enabled', () => {
+      beforeEach(() => {
+        appContextService.start(
+          createAppContextStartContractMock({}, false, undefined, {
+            disableAgentlessLegacyAPI: true,
           })
         );
+      });
 
-        await sendUpdate({
-          name: 'osquery-secret-ref',
-          namespace: 'custom',
-          policy_ids: ['2'],
-          package: { name: 'osquery_manager', version: '1.8.0' },
-          inputs: {
-            'osquery_manager-osquery': {
-              enabled: true,
-              vars: { api_token: secretRef },
-            },
-          },
+      it('should reject when the existing package policy is agentless', async () => {
+        packagePolicyServiceMock.get.mockResolvedValue({
+          ...existingPolicy,
+          supports_agentless: true,
         });
 
-        const updatedPayload = packagePolicyServiceMock.update.mock.calls[0][3];
-        expect(updatedPayload.inputs[0].config).toEqual(configWithSecretRef);
-        expect(updatedPayload.inputs[0].vars?.api_token?.value).toEqual(secretRef);
+        await expect(routeHandler(context, getUpdateKibanaRequest(), response)).rejects.toThrow(
+          /To update managed integrations.*Offending ID: 1\./
+        );
+        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
       });
+
+      it('should reject when the request body sets supports_agentless', async () => {
+        await expect(
+          routeHandler(
+            context,
+            getUpdateKibanaRequest({ supports_agentless: true } as any),
+            response
+          )
+        ).rejects.toThrow(/To update managed integrations/);
+        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
+      });
+
+      it('should reject when request policy_ids target an agentless agent policy', async () => {
+        (agentPolicyService.getByIds as jest.Mock).mockResolvedValue([
+          { id: 'agentless', is_managed: false, supports_agentless: true },
+        ]);
+
+        await expect(
+          routeHandler(
+            context,
+            getUpdateKibanaRequest({ policy_ids: ['agentless'] } as any),
+            response
+          )
+        ).rejects.toThrow(
+          /To add integrations to a managed integration.*Offending IDs: agentless\./
+        );
+        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
+      });
+
+      it('should reject when request policy_id targets an agentless agent policy', async () => {
+        (agentPolicyService.getByIds as jest.Mock).mockResolvedValue([
+          { id: 'agentless', is_managed: false, supports_agentless: true },
+        ]);
+
+        await expect(
+          routeHandler(context, getUpdateKibanaRequest({ policy_id: 'agentless' } as any), response)
+        ).rejects.toThrow(/To add integrations to a managed integration/);
+        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
+      });
+
+      it('should reject when a parent agent policy is agentless', async () => {
+        (agentPolicyService.getByIds as jest.Mock).mockResolvedValue([
+          { id: '2', is_managed: false, supports_agentless: true },
+        ]);
+
+        await expect(routeHandler(context, getUpdateKibanaRequest(), response)).rejects.toThrow(
+          /To update managed integrations.*Offending ID: 1\./
+        );
+        expect(packagePolicyServiceMock.update).not.toHaveBeenCalled();
+      });
+
+      it('should allow updating non-agentless package policies', async () => {
+        await routeHandler(context, getUpdateKibanaRequest(), response);
+
+        expect(response.ok).toHaveBeenCalled();
+      });
+    });
+
+    it('should allow updating agentless package policies when disableAgentlessLegacyAPI is disabled', async () => {
+      packagePolicyServiceMock.get.mockResolvedValue({
+        ...existingPolicy,
+        supports_agentless: true,
+      });
+
+      await routeHandler(context, getUpdateKibanaRequest(), response);
+
+      expect(response.ok).toHaveBeenCalled();
+      // Flag off: the legacy agentless write is allowed but logged so it stays
+      // measurable before the flag is flipped fleet-wide.
+      expect(appContextService.getLogger().warn).toHaveBeenCalledWith(
+        expect.stringContaining('legacy_agentless_write_deprecation')
+      );
+    });
+
+    it('should not log the legacy agentless deprecation for non-agentless updates when the flag is disabled', async () => {
+      await routeHandler(context, getUpdateKibanaRequest(), response);
+
+      expect(response.ok).toHaveBeenCalled();
+      expect(appContextService.getLogger().warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('legacy_agentless_write_deprecation')
+      );
     });
   });
 

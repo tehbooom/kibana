@@ -5,8 +5,7 @@
  * 2.0.
  */
 
-import type { NewPackagePolicyInput } from '../../../types';
-import type { NewPackagePolicyInputStream } from '../../../../common';
+import type { NewPackagePolicyInput, NewPackagePolicyInputStream } from '../../../../common/types';
 
 import { preserveInputConfig } from './preserve_input_config';
 
@@ -159,6 +158,38 @@ describe('preserveInputConfig', () => {
     expect(result[0].streams[0].config).toEqual({ freshStream: { value: 2 } });
     expect(result[1].config).toBeNull();
     expect(result[1].streams[0].config).toBeNull();
+  });
+
+  it('preserves stream config independently when new input already has config or existing input has no config', () => {
+    const existingInputs = [
+      makeInput({
+        type: 'input_with_existing_config',
+        config: { old: { value: 1 } },
+        streams: [makeStream('a.log', { config: { stream_a: { value: 1 } } })],
+      }),
+      makeInput({
+        type: 'stream_only_config',
+        streams: [makeStream('b.log', { config: { stream_b: { value: 2 } } })],
+      }),
+    ];
+    const newInputs = [
+      makeInput({
+        type: 'input_with_existing_config',
+        config: { fresh: { value: 99 } },
+        streams: [makeStream('a.log')],
+      }),
+      makeInput({
+        type: 'stream_only_config',
+        streams: [makeStream('b.log')],
+      }),
+    ];
+
+    const result = preserveInputConfig(newInputs, existingInputs);
+
+    expect(result[0].config).toEqual({ fresh: { value: 99 } });
+    expect(result[0].streams[0].config).toEqual({ stream_a: { value: 1 } });
+    expect('config' in result[1]).toBe(false);
+    expect(result[1].streams[0].config).toEqual({ stream_b: { value: 2 } });
   });
 
   it('preserves config on disabled inputs and disabled streams', () => {
@@ -404,6 +435,24 @@ describe('preserveInputConfig', () => {
       makeInput({ policy_template: 'nginx', type: 'otelcol', config: { b: { value: 2 } } }),
     ];
     expect(preserveInputConfig(newRenamed, duplicateExistingSource)[0].config).toBeUndefined();
+
+    // Ambiguous exact matches on existing side must not fall through into migrate_from
+    const ambiguousExactPlusSource = [
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        name: 'filelog_otel',
+        config: { a: { value: 1 } },
+      }),
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        name: 'filelog_otel',
+        config: { b: { value: 2 } },
+      }),
+      makeInput({ policy_template: 'nginx', type: 'otelcol', config: { source: { value: 3 } } }),
+    ];
+    expect(preserveInputConfig(newRenamed, ambiguousExactPlusSource)[0].config).toBeUndefined();
 
     // Duplicate target identity on the new side must not copy config even if only one sets migrate_from
     const newDuplicateTarget = [

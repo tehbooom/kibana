@@ -7,8 +7,7 @@
 
 import { cloneDeep } from 'lodash';
 
-import type { NewPackagePolicyInput } from '../../../types';
-import type { NewPackagePolicyInputStream } from '../../../../common';
+import type { NewPackagePolicyInput, NewPackagePolicyInputStream } from '../../../../common/types';
 
 // Normalize empty-string `input.name` (permitted by PackagePolicyInputsSchema) to `input.type`
 // so stored inputs with `name: ''` still match template-rebuilt inputs where falsy names are omitted.
