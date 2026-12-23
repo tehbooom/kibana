@@ -808,6 +808,10 @@ describe('When calling package policy', () => {
         );
       });
 
+      afterEach(() => {
+        (getPackageInfo as jest.Mock).mockReset().mockResolvedValue(undefined);
+      });
+
       const sendUpdate = async (
         body: Record<string, unknown>,
         query: Record<string, unknown> = { format: 'simplified' }
@@ -1155,6 +1159,30 @@ describe('When calling package policy', () => {
         expect(updatedPayload.inputs[0].enabled).toBe(false);
         expect(updatedPayload.inputs[0].config).toEqual(existingConfig);
         expect(updatedPayload.inputs[0].streams[0].config).toEqual({
+          custom: { value: 'keep-me' },
+        });
+
+        // Enabled input with all streams disabled gets flipped to enabled: false by alignInputsAndStreams
+        await sendUpdate({
+          name: 'osquery-all-streams-disabled',
+          namespace: 'default',
+          policy_ids: ['2'],
+          package: { name: 'osquery_manager', version: '1.8.0' },
+          inputs: {
+            'osquery_manager-osquery': {
+              enabled: true,
+              streams: {
+                'osquery_manager.result': { enabled: false },
+              },
+            },
+          },
+        });
+
+        const alignedPayload = packagePolicyServiceMock.update.mock.calls[1][3];
+        expect(alignedPayload.inputs[0].enabled).toBe(false);
+        expect(alignedPayload.inputs[0].config).toEqual(existingConfig);
+        expect(alignedPayload.inputs[0].streams[0].enabled).toBe(false);
+        expect(alignedPayload.inputs[0].streams[0].config).toEqual({
           custom: { value: 'keep-me' },
         });
       });

@@ -5,8 +5,12 @@
  * 2.0.
  */
 import expect from '@kbn/expect';
-import type { NewPackagePolicy } from '@kbn/fleet-plugin/common';
-import { sortBy } from 'lodash';
+import type {
+  NewPackagePolicy,
+  PackagePolicyInput,
+  PackagePolicyInputStream,
+} from '@kbn/fleet-plugin/common';
+import { omit, sortBy } from 'lodash';
 import type { FtrProviderContext } from '../../../api_integration/ftr_provider_context';
 import {
   skipIfNoDockerRegistry,
@@ -1032,11 +1036,11 @@ export default function (providerContext: FtrProviderContext) {
         const createdId = createRes.body.item.id;
         try {
           const { item: fullPolicy } = await getPackagePolicyById(createdId);
-          const typedInputs = fullPolicy.inputs.map(({ compiled_input: _ci, ...input }: any) => ({
-            ...input,
+          const typedInputs = fullPolicy.inputs.map((input: PackagePolicyInput) => ({
+            ...omit(input, ['compiled_input']),
             config: inputConfig,
-            streams: input.streams.map(({ compiled_stream: _cs, ...stream }: any) => ({
-              ...stream,
+            streams: input.streams.map((stream: PackagePolicyInputStream) => ({
+              ...omit(stream, ['compiled_stream']),
               config: streamConfig,
             })),
           }));
@@ -1135,14 +1139,12 @@ export default function (providerContext: FtrProviderContext) {
           );
 
           // 3. Complete (typed array) update without config still clears config intentionally
-          const clearedInputs = noFormatItem.inputs.map(
-            ({ compiled_input: _ci, config: _ic, ...input }: any) => ({
-              ...input,
-              streams: input.streams.map(
-                ({ compiled_stream: _cs, config: _sc, ...stream }: any) => stream
-              ),
-            })
-          );
+          const clearedInputs = noFormatItem.inputs.map((input: PackagePolicyInput) => ({
+            ...omit(input, ['compiled_input', 'config']),
+            streams: input.streams.map((stream: PackagePolicyInputStream) =>
+              omit(stream, ['compiled_stream', 'config'])
+            ),
+          }));
           const {
             body: { item: clearedItem },
           } = await supertest
@@ -1201,10 +1203,17 @@ export default function (providerContext: FtrProviderContext) {
         const createdSimplified = createRes.body.item;
         try {
           const { item: fullPolicy } = await getPackagePolicyById(createdId);
-          const typedInputs = fullPolicy.inputs.map(({ compiled_input: _ci, ...input }: any) => ({
-            ...input,
+          expect(fullPolicy.inputs[0].vars.input_var_secret.value).to.have.property(
+            'isSecretRef',
+            true
+          );
+          expect(fullPolicy.vars.package_var_secret.value).to.have.property('isSecretRef', true);
+          const typedInputs = fullPolicy.inputs.map((input: PackagePolicyInput) => ({
+            ...omit(input, ['compiled_input']),
             config: inputConfig,
-            streams: input.streams.map(({ compiled_stream: _cs, ...stream }: any) => stream),
+            streams: input.streams.map((stream: PackagePolicyInputStream) =>
+              omit(stream, ['compiled_stream'])
+            ),
           }));
 
           await supertest
@@ -1241,11 +1250,12 @@ export default function (providerContext: FtrProviderContext) {
 
           const { item: afterPolicy } = await getPackagePolicyById(createdId);
           expect(afterPolicy.inputs[0].config).to.eql(inputConfig);
-          expect(afterPolicy.inputs[0].vars.input_var_secret.value).to.have.property(
-            'isSecretRef',
-            true
+          expect(afterPolicy.inputs[0].vars.input_var_secret.value).to.eql(
+            fullPolicy.inputs[0].vars.input_var_secret.value
           );
-          expect(afterPolicy.vars.package_var_secret.value).to.have.property('isSecretRef', true);
+          expect(afterPolicy.vars.package_var_secret.value).to.eql(
+            fullPolicy.vars.package_var_secret.value
+          );
         } finally {
           await supertest
             .delete(`/api/fleet/package_policies/${createdId}`)
