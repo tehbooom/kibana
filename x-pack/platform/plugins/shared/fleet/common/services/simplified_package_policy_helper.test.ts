@@ -5,7 +5,8 @@
  * 2.0.
  */
 
-import type { NewPackagePolicy, PackageInfo } from '../../server/types';
+import type { NewPackagePolicy, NewPackagePolicyInput, PackageInfo } from '../../server/types';
+import type { NewPackagePolicyInputStream } from '../types/models/package_policy';
 import { PackagePolicyValidationError } from '../errors';
 import type { AgentlessPolicy } from '../types/models/agentless_policy';
 
@@ -1179,16 +1180,14 @@ describe('agentlessPolicyToPackagePolicy', () => {
 describe('preserveInputConfig', () => {
   const makeStream = (
     dataset: string,
-    overrides: Partial<NewPackagePolicy['inputs'][number]['streams'][number]> = {}
-  ): NewPackagePolicy['inputs'][number]['streams'][number] => ({
+    overrides: Partial<NewPackagePolicyInputStream> = {}
+  ): NewPackagePolicyInputStream => ({
     enabled: true,
     data_stream: { type: 'logs', dataset },
     ...overrides,
   });
 
-  const makeInput = (
-    overrides: Partial<NewPackagePolicy['inputs'][number]> = {}
-  ): NewPackagePolicy['inputs'][number] => ({
+  const makeInput = (overrides: Partial<NewPackagePolicyInput> = {}): NewPackagePolicyInput => ({
     policy_template: 'osquery_manager',
     type: 'osquery',
     enabled: true,
@@ -1226,15 +1225,29 @@ describe('preserveInputConfig', () => {
     expect(result[0].streams[0].vars).toEqual({ limit: { value: 50, type: 'integer' } });
   });
 
-  it('deep-clones preserved config so mutating output does not mutate existing policy inputs', () => {
+  it('deep-clones preserved input and stream config so mutating output does not mutate existing inputs', () => {
     const existingConfig = { osquery: { value: { packs: { p1: { queries: { q1: 'a' } } } } } };
-    const existingInputs = [makeInput({ config: existingConfig })];
+    const existingStreamConfig = { extra: { value: { nested: { key: 'orig' } } } };
+    const existingInputs = [
+      makeInput({
+        config: existingConfig,
+        streams: [makeStream('osquery_manager.result', { config: existingStreamConfig })],
+      }),
+    ];
     const newInputs = [makeInput()];
 
     const result = preserveInputConfig(newInputs, existingInputs);
-    (result[0].config as any).osquery.value.packs.p1.queries.q1 = 'mutated';
+    const clonedInputConfig = result[0].config;
+    const clonedStreamConfig = result[0].streams[0].config;
+    expect(clonedInputConfig).toBeDefined();
+    expect(clonedStreamConfig).toBeDefined();
+    if (clonedInputConfig && clonedStreamConfig) {
+      clonedInputConfig.osquery.value.packs.p1.queries.q1 = 'mutated';
+      clonedStreamConfig.extra.value.nested.key = 'mutated';
+    }
 
     expect(existingConfig.osquery.value.packs.p1.queries.q1).toBe('a');
+    expect(existingStreamConfig.extra.value.nested.key).toBe('orig');
   });
 
   it('leaves inputs without prior config or with null/undefined config untouched without adding a config key', () => {
@@ -1242,8 +1255,12 @@ describe('preserveInputConfig', () => {
       makeInput({ type: 'no_config', streams: [makeStream('a.log')] }),
       makeInput({
         type: 'null_config',
-        config: null as any,
-        streams: [makeStream('b.log', { config: null as any })],
+        config: null as unknown as NewPackagePolicyInput['config'],
+        streams: [
+          makeStream('b.log', {
+            config: null as unknown as NewPackagePolicyInputStream['config'],
+          }),
+        ],
       }),
     ];
     const newInputs = [
@@ -1253,17 +1270,38 @@ describe('preserveInputConfig', () => {
 
     const result = preserveInputConfig(newInputs, existingInputs);
 
+    expect(result).toBe(newInputs);
     expect('config' in result[0]).toBe(false);
     expect('config' in result[0].streams[0]).toBe(false);
     expect('config' in result[1]).toBe(false);
     expect('config' in result[1].streams[0]).toBe(false);
   });
 
-  it('does not overwrite config already present on a new input or stream', () => {
+  it('preserves empty-object config when present on existing input or stream', () => {
+    const existingInputs = [
+      makeInput({
+        config: {},
+        streams: [makeStream('osquery_manager.result', { config: {} })],
+      }),
+    ];
+    const newInputs = [makeInput()];
+
+    const result = preserveInputConfig(newInputs, existingInputs);
+
+    expect(result[0].config).toEqual({});
+    expect(result[0].streams[0].config).toEqual({});
+  });
+
+  it('does not overwrite config already present (including null) on a new input or stream', () => {
     const existingInputs = [
       makeInput({
         config: { old: { value: 1 } },
         streams: [makeStream('osquery_manager.result', { config: { oldStream: { value: 1 } } })],
+      }),
+      makeInput({
+        type: 'explicit_null',
+        config: { old: { value: 2 } },
+        streams: [makeStream('null.log', { config: { oldStream: { value: 2 } } })],
       }),
     ];
     const newInputs = [
@@ -1271,12 +1309,23 @@ describe('preserveInputConfig', () => {
         config: { fresh: { value: 2 } },
         streams: [makeStream('osquery_manager.result', { config: { freshStream: { value: 2 } } })],
       }),
+      makeInput({
+        type: 'explicit_null',
+        config: null as unknown as NewPackagePolicyInput['config'],
+        streams: [
+          makeStream('null.log', {
+            config: null as unknown as NewPackagePolicyInputStream['config'],
+          }),
+        ],
+      }),
     ];
 
     const result = preserveInputConfig(newInputs, existingInputs);
 
     expect(result[0].config).toEqual({ fresh: { value: 2 } });
     expect(result[0].streams[0].config).toEqual({ freshStream: { value: 2 } });
+    expect(result[1].config).toBeNull();
+    expect(result[1].streams[0].config).toBeNull();
   });
 
   it('preserves config on disabled inputs and disabled streams', () => {
@@ -1307,10 +1356,16 @@ describe('preserveInputConfig', () => {
     expect(result[0].streams[0].config).toEqual({ stream_cfg: { value: 'keep' } });
   });
 
-  it('skips duplicate input identities on the existing side without guessing', () => {
+  it('skips duplicate input identities on the existing side without guessing input or stream config', () => {
     const existingInputs = [
-      makeInput({ config: { first: { value: 1 } } }),
-      makeInput({ config: { second: { value: 2 } } }),
+      makeInput({
+        config: { first: { value: 1 } },
+        streams: [makeStream('osquery_manager.result', { config: { s1: { value: 1 } } })],
+      }),
+      makeInput({
+        config: { second: { value: 2 } },
+        streams: [makeStream('osquery_manager.result', { config: { s2: { value: 2 } } })],
+      }),
       makeInput({ type: 'unique_type', config: { unique: { value: true } } }),
     ];
     const newInputs = [makeInput(), makeInput({ type: 'unique_type' })];
@@ -1318,30 +1373,55 @@ describe('preserveInputConfig', () => {
     const result = preserveInputConfig(newInputs, existingInputs);
 
     expect(result[0].config).toBeUndefined();
+    expect(result[0].streams[0].config).toBeUndefined();
     expect(result[1].config).toEqual({ unique: { value: true } });
   });
 
-  it('skips duplicate input identities on the new side without guessing', () => {
-    const existingInputs = [makeInput({ config: { only: { value: 1 } } })];
+  it('skips duplicate input identities on the new side without guessing input or stream config', () => {
+    const existingInputs = [
+      makeInput({
+        config: { only: { value: 1 } },
+        streams: [makeStream('osquery_manager.result', { config: { s1: { value: 1 } } })],
+      }),
+    ];
     const newInputs = [makeInput(), makeInput()];
 
     const result = preserveInputConfig(newInputs, existingInputs);
 
     expect(result[0].config).toBeUndefined();
+    expect(result[0].streams[0].config).toBeUndefined();
     expect(result[1].config).toBeUndefined();
+    expect(result[1].streams[0].config).toBeUndefined();
   });
 
-  it('disambiguates inputs with the same type and policy_template using input.name', () => {
+  it('disambiguates inputs with the same type and policy_template using input.name and normalizes empty name', () => {
     const existingInputs = [
       makeInput({ name: 'input_a', config: { a: { value: 1 } } }),
       makeInput({ name: 'input_b', config: { b: { value: 2 } } }),
+      makeInput({ type: 'empty_name_type', name: '', config: { empty: { value: 3 } } }),
     ];
-    const newInputs = [makeInput({ name: 'input_b' }), makeInput({ name: 'input_a' })];
+    const newInputs = [
+      makeInput({ name: 'input_b' }),
+      makeInput({ name: 'input_a' }),
+      makeInput({ type: 'empty_name_type' }),
+    ];
 
     const result = preserveInputConfig(newInputs, existingInputs);
 
     expect(result[0].config).toEqual({ b: { value: 2 } });
     expect(result[1].config).toEqual({ a: { value: 1 } });
+    expect(result[2].config).toEqual({ empty: { value: 3 } });
+  });
+
+  it('does not cross-match inputs with different non-empty policy_templates', () => {
+    const existingInputs = [
+      makeInput({ policy_template: 'tpl_a', type: 'logfile', config: { a: { value: 1 } } }),
+    ];
+    const newInputs = [makeInput({ policy_template: 'tpl_b', type: 'logfile' })];
+
+    const result = preserveInputConfig(newInputs, existingInputs);
+
+    expect(result[0].config).toBeUndefined();
   });
 
   it('skips duplicate stream datasets on either side while preserving unique sibling streams', () => {
@@ -1375,7 +1455,7 @@ describe('preserveInputConfig', () => {
     expect(result2[0].streams[1].config).toBeUndefined();
   });
 
-  it('falls back to legacy existing inputs without policy_template when unambiguous', () => {
+  it('falls back to legacy existing inputs without policy_template when unambiguous on both sides', () => {
     const existingInputs = [
       makeInput({
         policy_template: undefined,
@@ -1397,8 +1477,9 @@ describe('preserveInputConfig', () => {
     expect(result[0].config).toEqual({ policy: { value: { id: 'ep-1' } } });
   });
 
-  it('does not use legacy policy_template fallback when multiple new templates share the same type and name', () => {
-    const existingInputs = [
+  it('does not use legacy policy_template fallback when ambiguous on either side', () => {
+    // Multiple new templates sharing type and effective name
+    const existingSingleLegacy = [
       makeInput({
         policy_template: undefined,
         type: 'logfile',
@@ -1406,15 +1487,100 @@ describe('preserveInputConfig', () => {
         streams: [],
       }),
     ];
-    const newInputs = [
+    const newMultipleTemplates = [
       makeInput({ policy_template: 'template_a', type: 'logfile', streams: [] }),
       makeInput({ policy_template: 'template_b', type: 'logfile', streams: [] }),
     ];
+    const resultMultipleNew = preserveInputConfig(newMultipleTemplates, existingSingleLegacy);
+    expect(resultMultipleNew[0].config).toBeUndefined();
+    expect(resultMultipleNew[1].config).toBeUndefined();
 
-    const result = preserveInputConfig(newInputs, existingInputs);
+    // Duplicate legacy existing inputs
+    const existingDuplicateLegacy = [
+      makeInput({ policy_template: undefined, type: 'logfile', config: { a: { value: 1 } } }),
+      makeInput({ policy_template: undefined, type: 'logfile', config: { b: { value: 2 } } }),
+    ];
+    const newSingle = [makeInput({ policy_template: 'template_a', type: 'logfile' })];
+    expect(preserveInputConfig(newSingle, existingDuplicateLegacy)[0].config).toBeUndefined();
 
-    expect(result[0].config).toBeUndefined();
-    expect(result[1].config).toBeUndefined();
+    // Mixed templated + legacy existing inputs with same (type, effectiveName)
+    const existingMixed = [
+      makeInput({ policy_template: 'tpl_a', type: 'logfile', config: { a: { value: 1 } } }),
+      makeInput({ policy_template: undefined, type: 'logfile', config: { legacy: { value: 2 } } }),
+    ];
+    const newDifferentTemplate = [makeInput({ policy_template: 'tpl_b', type: 'logfile' })];
+    expect(preserveInputConfig(newDifferentTemplate, existingMixed)[0].config).toBeUndefined();
+
+    // Exact-match ambiguity on existing side with an additional legacy input present
+    const existingExactAmbiguousPlusLegacy = [
+      makeInput({ policy_template: 'tpl_a', type: 'logfile', config: { a: { value: 1 } } }),
+      makeInput({ policy_template: 'tpl_a', type: 'logfile', config: { b: { value: 2 } } }),
+      makeInput({ policy_template: undefined, type: 'logfile', config: { legacy: { value: 3 } } }),
+    ];
+    const newExactTarget = [makeInput({ policy_template: 'tpl_a', type: 'logfile' })];
+    expect(
+      preserveInputConfig(newExactTarget, existingExactAmbiguousPlusLegacy)[0].config
+    ).toBeUndefined();
+  });
+
+  it('preserves config across same-type migrate_from input renames when unambiguous', () => {
+    const existingInputs = [
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        config: { otel: { value: { kept: true } } },
+        streams: [makeStream('nginx.access', { config: { stream_cfg: { value: 1 } } })],
+      }),
+    ];
+    const newRenamed = [
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        name: 'filelog_otel',
+        migrate_from: 'otelcol',
+        streams: [makeStream('nginx.access')],
+      }),
+    ];
+
+    const result = preserveInputConfig(newRenamed, existingInputs);
+    expect(result[0].config).toEqual({ otel: { value: { kept: true } } });
+    expect(result[0].streams[0].config).toEqual({ stream_cfg: { value: 1 } });
+
+    // Does not guess on 1->N migrate_from splits
+    const newSplit = [
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        name: 'otel_a',
+        migrate_from: 'otelcol',
+        streams: [],
+      }),
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        name: 'otel_b',
+        migrate_from: 'otelcol',
+        streams: [],
+      }),
+    ];
+    const splitResult = preserveInputConfig(newSplit, existingInputs);
+    expect(splitResult[0].config).toBeUndefined();
+    expect(splitResult[1].config).toBeUndefined();
+
+    // Does not steal config if the original source identity still exact-matches a sibling new input
+    const newWithOriginalStillPresent = [
+      makeInput({ policy_template: 'nginx', type: 'otelcol', streams: [] }),
+      makeInput({
+        policy_template: 'nginx',
+        type: 'otelcol',
+        name: 'filelog_otel',
+        migrate_from: 'otelcol',
+        streams: [],
+      }),
+    ];
+    const nonStealingResult = preserveInputConfig(newWithOriginalStillPresent, existingInputs);
+    expect(nonStealingResult[0].config).toEqual({ otel: { value: { kept: true } } });
+    expect(nonStealingResult[1].config).toBeUndefined();
   });
 
   it('handles package version upgrades that add and remove inputs and streams', () => {
@@ -1457,9 +1623,10 @@ describe('preserveInputConfig', () => {
     expect(result[1].config).toBeUndefined();
   });
 
-  it('returns newInputs unchanged when either array is empty', () => {
+  it('returns newInputs unchanged when either array is empty or existingInputs is undefined', () => {
     const newInputs = [makeInput()];
     expect(preserveInputConfig(newInputs, [])).toBe(newInputs);
+    expect(preserveInputConfig(newInputs, undefined)).toBe(newInputs);
     expect(preserveInputConfig([], [makeInput()])).toEqual([]);
   });
 });

@@ -361,18 +361,26 @@ export function simplifiedPackagePolicytoNewPackagePolicy(
   return packagePolicy;
 }
 
+const getNormalizedInputEffectiveName = (input: NewPackagePolicyInput): string =>
+  input.name || input.type;
+
 const getExactInputIdentity = (input: NewPackagePolicyInput): string =>
-  JSON.stringify([input.policy_template || '', input.type, getInputEffectiveName(input)]);
+  JSON.stringify([input.policy_template || '', input.type, getNormalizedInputEffectiveName(input)]);
 
 const getFallbackInputIdentity = (input: NewPackagePolicyInput): string =>
-  JSON.stringify([input.type, getInputEffectiveName(input)]);
+  JSON.stringify([input.type, getNormalizedInputEffectiveName(input)]);
+
+const getMigrateFromInputIdentity = (input: NewPackagePolicyInput): string | undefined =>
+  input.migrate_from
+    ? JSON.stringify([input.policy_template || '', input.type, input.migrate_from])
+    : undefined;
 
 const preserveStreamConfig = (
-  newStreams: NewPackagePolicyInputStream[],
+  newStreams?: NewPackagePolicyInputStream[],
   existingStreams?: ReadonlyArray<NewPackagePolicyInputStream>
 ): NewPackagePolicyInputStream[] => {
-  if (!newStreams.length || !existingStreams?.length) {
-    return newStreams;
+  if (!newStreams?.length || !existingStreams?.length) {
+    return newStreams ?? [];
   }
 
   const existingCounts = new Map<string, number>();
@@ -425,16 +433,17 @@ const preserveStreamConfig = (
 /**
  * Carries over input- and stream-level `config` from existing policy inputs onto rebuilt simplified inputs when identities match unambiguously.
  */
-export function preserveInputConfig(
+export const preserveInputConfig = (
   newInputs: NewPackagePolicyInput[],
-  existingInputs: ReadonlyArray<NewPackagePolicyInput>
-): NewPackagePolicyInput[] {
-  if (!newInputs.length || !existingInputs.length) {
+  existingInputs?: ReadonlyArray<NewPackagePolicyInput>
+): NewPackagePolicyInput[] => {
+  if (!newInputs?.length || !existingInputs?.length) {
     return newInputs;
   }
 
   const existingExactCounts = new Map<string, number>();
   const existingExactByKey = new Map<string, NewPackagePolicyInput>();
+  const existingFallbackCounts = new Map<string, number>();
   const existingLegacyCounts = new Map<string, number>();
   const existingLegacyByKey = new Map<string, NewPackagePolicyInput>();
 
@@ -443,8 +452,10 @@ export function preserveInputConfig(
     existingExactCounts.set(exactKey, (existingExactCounts.get(exactKey) ?? 0) + 1);
     existingExactByKey.set(exactKey, input);
 
+    const fallbackKey = getFallbackInputIdentity(input);
+    existingFallbackCounts.set(fallbackKey, (existingFallbackCounts.get(fallbackKey) ?? 0) + 1);
+
     if (!input.policy_template) {
-      const fallbackKey = getFallbackInputIdentity(input);
       existingLegacyCounts.set(fallbackKey, (existingLegacyCounts.get(fallbackKey) ?? 0) + 1);
       existingLegacyByKey.set(fallbackKey, input);
     }
@@ -452,24 +463,45 @@ export function preserveInputConfig(
 
   const newExactCounts = new Map<string, number>();
   const newFallbackCounts = new Map<string, number>();
+  const newMigrateFromCounts = new Map<string, number>();
   for (const input of newInputs) {
     const exactKey = getExactInputIdentity(input);
     newExactCounts.set(exactKey, (newExactCounts.get(exactKey) ?? 0) + 1);
 
     const fallbackKey = getFallbackInputIdentity(input);
     newFallbackCounts.set(fallbackKey, (newFallbackCounts.get(fallbackKey) ?? 0) + 1);
+
+    const migrateKey = getMigrateFromInputIdentity(input);
+    if (migrateKey) {
+      newMigrateFromCounts.set(migrateKey, (newMigrateFromCounts.get(migrateKey) ?? 0) + 1);
+    }
   }
 
-  return newInputs.map((newInput) => {
+  let changed = false;
+  const updatedInputs = newInputs.map((newInput) => {
     const exactKey = getExactInputIdentity(newInput);
+    const migrateKey = getMigrateFromInputIdentity(newInput);
     let matchedExisting: NewPackagePolicyInput | undefined;
 
     if (newExactCounts.get(exactKey) === 1 && existingExactCounts.get(exactKey) === 1) {
       matchedExisting = existingExactByKey.get(exactKey);
+    } else if (
+      migrateKey &&
+      (existingExactCounts.get(exactKey) ?? 0) === 0 &&
+      (newExactCounts.get(migrateKey) ?? 0) === 0 &&
+      newMigrateFromCounts.get(migrateKey) === 1 &&
+      existingExactCounts.get(migrateKey) === 1
+    ) {
+      // Match same-type, same-template input renames declared via `migrate_from` when unambiguous.
+      matchedExisting = existingExactByKey.get(migrateKey);
     } else if (newInput.policy_template && (existingExactCounts.get(exactKey) ?? 0) === 0) {
-      // Fall back to legacy stored inputs without `policy_template` only when unambiguous on both sides.
+      // Fall back to legacy stored inputs without `policy_template` only when unambiguous across all inputs on both sides.
       const fallbackKey = getFallbackInputIdentity(newInput);
-      if (newFallbackCounts.get(fallbackKey) === 1 && existingLegacyCounts.get(fallbackKey) === 1) {
+      if (
+        newFallbackCounts.get(fallbackKey) === 1 &&
+        existingFallbackCounts.get(fallbackKey) === 1 &&
+        existingLegacyCounts.get(fallbackKey) === 1
+      ) {
         matchedExisting = existingLegacyByKey.get(fallbackKey);
       }
     }
@@ -488,13 +520,16 @@ export function preserveInputConfig(
       return newInput;
     }
 
+    changed = true;
     return {
       ...newInput,
       ...(preservedConfig !== undefined ? { config: preservedConfig } : {}),
       streams: updatedStreams,
     };
   });
-}
+
+  return changed ? updatedInputs : newInputs;
+};
 
 type AgentlessPolicyInput = NewPackagePolicy & {
   force?: boolean;
