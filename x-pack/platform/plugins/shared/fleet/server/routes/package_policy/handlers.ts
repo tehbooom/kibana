@@ -73,13 +73,13 @@ import {
   redactAgentVersionBlock,
   redactAgentVersionIncompatibleError,
 } from '../../services/package_policies/agent_version_guard';
+import { preserveInputConfig } from '../../services/package_policies/preserve_input_config';
 
 import {
   alignInputsAndStreams,
   getAgentlessAgentPolicyIds,
   haveAgentlessAgentPolicies,
   isSimplifiedCreatePackagePolicyRequest,
-  preserveInputConfig,
   removeFieldsFromInputSchema,
   renameAgentlessAgentPolicy,
 } from './utils';

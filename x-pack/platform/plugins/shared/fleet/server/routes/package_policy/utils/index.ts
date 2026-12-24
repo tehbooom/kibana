@@ -158,5 +158,3 @@ export function alignInputsAndStreams(
     return input;
   });
 }
-
-export { preserveInputConfig } from './preserve_input_config';

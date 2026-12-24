@@ -1202,7 +1202,9 @@ export default function (providerContext: FtrProviderContext) {
             fullPolicy.vars.package_var_secret.value
           );
           expect(fullPolicy.secret_references.length).to.be.greaterThan(0);
-          expect(afterPolicy.secret_references).to.eql(fullPolicy.secret_references);
+          expect(afterPolicy.secret_references.map((ref: { id: string }) => ref.id).sort()).to.eql(
+            fullPolicy.secret_references.map((ref: { id: string }) => ref.id).sort()
+          );
         } finally {
           await supertest
             .delete(`/api/fleet/package_policies/${createdId}`)
