@@ -1366,7 +1366,19 @@ describe('When calling package policy', () => {
             },
           ],
         });
-        (getPackageInfo as jest.Mock).mockResolvedValue(makePkgInfo());
+        (getPackageInfo as jest.Mock).mockResolvedValue(
+          makePkgInfo({
+            policy_templates: [
+              {
+                name: 'osquery_manager',
+                title: 'Osquery Manager',
+                description: '',
+                deployment_modes: { agentless: { enabled: true } },
+                inputs: [{ type: 'osquery', title: 'Osquery', description: '' }],
+              },
+            ],
+          })
+        );
 
         await sendUpdate({
           name: 'agentless-simplified',
@@ -1380,6 +1392,8 @@ describe('When calling package policy', () => {
         });
 
         const updatedPayload = packagePolicyServiceMock.update.mock.calls[0][3];
+        expect(updatedPayload.supports_agentless).toBe(true);
+        expect(updatedPayload.inputs[0].enabled).toBe(true);
         expect(updatedPayload.inputs[0].config).toEqual(existingConfig);
       });
     });
